@@ -1,3 +1,5 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): media browser per channel list, logos and programme pictures, pictures from the image cache.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Media Player platform for Loewe TV."""
 
 from __future__ import annotations
@@ -52,8 +54,15 @@ RECORDING_LOCATOR = "drplus://"
 # and the "Record" items, played to programme a recording:
 # record/<channel key>/<start>/<end>
 GUIDE_PREFIX = f"{BROWSE_GUIDE}/"
+# One of the guide's channel lists, on a TV with several (e.g. DVB-T and satellite)
+GUIDE_LIST_PREFIX = "guide_list/"
 RECORD_PREFIX = "record/"
 MEDIA_TYPE_RECORD = "loewe_record"
+# Media type in the image proxy URLs of guide programmes
+MEDIA_TYPE_PROGRAMME = "loewe_programme"
+# Channel logos fitted to the browser's tiles go through the image proxy as logo/<channel key>
+LOGO_PREFIX = "logo/"
+MEDIA_TYPE_LOGO = "loewe_logo"
 
 BASE_FEATURES = (
     MediaPlayerEntityFeature.TURN_ON
@@ -93,7 +102,7 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry.entry_id}_media"
         self._attr_device_info = coordinator.device_info
-        # Recording locator -> thumbnail URL (TMDB's, else the TV's), from the last Recordings listing
+        # Recording locator -> thumbnail URL (the programme artwork, else the TV's), from the last Recordings listing
         self._recording_images: dict[str, str] = {}
         self._recording_titles: dict[str, str] = {}
         self._recording_channels: dict[str, str] = {}
@@ -201,10 +210,12 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
 
     @property
     def media_image_url(self) -> str | None:
-        """Programme artwork from TMDB (only when an API key is set in the options)."""
+        """Programme artwork (TVmaze, or TMDB when set up), else the channel's logo."""
         if self.coordinator.playback_mode == "drplus":
             return self.coordinator.recording_artwork
-        return (self.coordinator.data or {}).get("artwork") if self._channel else None
+        if not self._channel:
+            return None
+        return (self.coordinator.data or {}).get("artwork") or self.coordinator.channel_logo(self._channel)
 
     @property
     def media_duration(self) -> int | None:
@@ -249,6 +260,7 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         media_content_id: str | None = None,
     ) -> BrowseMedia:
         """Browse favourites, all channels and AV inputs."""
+        await self.coordinator.logos.async_load()  # nothing to do once loaded
         if not media_content_id:
             return BrowseMedia(
                 title=self.name or "Loewe TV",
@@ -264,36 +276,63 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
             return self._browse_guide_channels()
         if media_content_id == BROWSE_RECORDINGS:
             return await self._async_browse_recordings()
+        if media_content_id.startswith(GUIDE_LIST_PREFIX):
+            return self._browse_guide_list(media_content_id)
         if media_content_id.startswith(GUIDE_PREFIX):
             return await self._async_browse_guide(media_content_id[len(GUIDE_PREFIX):].split("/"))
         if media_content_id in BROWSE_FOLDERS:
             return self._browse_folder(media_content_id, with_children=True)
+        folder, _, index = media_content_id.partition("/")
+        lists_ = self._channel_lists(folder)
+        if index.isdigit() and int(index) < len(lists_):
+            lst = lists_[int(index)]
+            return _directory(
+                media_content_id, lst["name"], MediaClass.CHANNEL, self._channel_items(lst["channels"])
+            )
         raise BrowseError(f"Unknown media folder: {media_content_id}")
 
-    def _folder_items(self, folder: str) -> list[dict[str, str]]:
+    def _channel_lists(self, folder: str) -> list[dict[str, Any]]:
+        """The TV's lists behind a folder: several for a TV with more than one tuner."""
         if folder == BROWSE_FAVOURITES:
-            return self.coordinator.favourite_channels
+            return self.coordinator.favourite_lists
         if folder == BROWSE_ALL_CHANNELS:
-            return self.coordinator.all_channels
-        return self.coordinator.available_sources
+            return self.coordinator.channel_lists
+        return [{"name": BROWSE_FOLDERS[BROWSE_INPUTS], "channels": self.coordinator.available_sources}]
+
+    def _channel_items(self, items: list[dict[str, str]], logos: bool = True) -> list[BrowseMedia]:
+        """Playable items for TV channels (with their logos) or, without logos, AV inputs."""
+        return [
+            BrowseMedia(
+                title=f"{item['number']}. {item['name']}" if item.get("number") else item["name"],
+                media_class=MediaClass.CHANNEL,
+                media_content_id=item["locator"],
+                media_content_type=MediaType.CHANNEL,
+                can_play=True,
+                can_expand=False,
+                thumbnail=self._logo_thumbnail(item) if logos else None,
+            )
+            for item in items
+        ]
 
     def _browse_folder(self, folder: str, with_children: bool = False) -> BrowseMedia:
         if folder in (BROWSE_GUIDE, BROWSE_RECORDINGS) and not with_children:
             children_class = MediaClass.CHANNEL if folder == BROWSE_GUIDE else MediaClass.EPISODE
             return _directory(folder, BROWSE_FOLDERS[folder], children_class)
         children = None
+        children_class = MediaClass.CHANNEL
         if with_children:
-            children = [
-                BrowseMedia(
-                    title=f"{item['number']}. {item['name']}" if item.get("number") else item["name"],
-                    media_class=MediaClass.CHANNEL,
-                    media_content_id=item["locator"],
-                    media_content_type=MediaType.CHANNEL,
-                    can_play=True,
-                    can_expand=False,
+            lists_ = self._channel_lists(folder)
+            if len(lists_) > 1:
+                # One sub-folder per TV list (e.g. DVB-T and satellite favourites)
+                children = [
+                    _directory(f"{folder}/{index}", lst["name"], MediaClass.CHANNEL)
+                    for index, lst in enumerate(lists_)
+                ]
+                children_class = MediaClass.DIRECTORY
+            else:
+                children = self._channel_items(
+                    lists_[0]["channels"] if lists_ else [], logos=folder != BROWSE_INPUTS
                 )
-                for item in self._folder_items(folder)
-            ]
         return BrowseMedia(
             title=BROWSE_FOLDERS[folder],
             media_class=MediaClass.DIRECTORY,
@@ -302,7 +341,7 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
             can_play=False,
             can_expand=True,
             children=children,
-            children_media_class=MediaClass.CHANNEL,
+            children_media_class=children_class,
         )
 
     # ---------- Programme guide ----------
@@ -310,22 +349,49 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
     def _channel_title(channel: dict[str, str]) -> str:
         return f"{channel['number']}. {channel['name']}" if channel.get("number") else channel["name"]
 
-    def _guide_channels(self) -> list[dict[str, str]]:
-        """Channels offered in the guide: the favourites, or every channel if there are none."""
-        channels = self.coordinator.favourite_channels or self.coordinator.all_channels
-        return [c for c in channels if self.coordinator.dvb_triplet(c)]
+    def _guide_lists(self) -> list[dict[str, Any]]:
+        """Lists offered in the guide, with only their channels that have a guide:
+        the favourites lists, or every full list if there are no favourites."""
+        lists_ = self.coordinator.favourite_lists or self.coordinator.channel_lists
+        guide_lists = [
+            {**lst, "channels": [c for c in lst["channels"] if self.coordinator.dvb_triplet(c)]}
+            for lst in lists_
+        ]
+        return [lst for lst in guide_lists if lst["channels"]]
 
-    def _browse_guide_channels(self) -> BrowseMedia:
-        children = [
+    def _guide_channel_items(self, channels: list[dict[str, str]]) -> list[BrowseMedia]:
+        return [
             _directory(
                 f"{GUIDE_PREFIX}{self.coordinator.channel_key(channel)}",
                 self._channel_title(channel),
                 MediaClass.DIRECTORY,
                 media_class=MediaClass.CHANNEL,
+                thumbnail=self._logo_thumbnail(channel),
             )
-            for channel in self._guide_channels()
+            for channel in channels
         ]
+
+    def _browse_guide_channels(self) -> BrowseMedia:
+        lists_ = self._guide_lists()
+        if len(lists_) > 1:
+            # One sub-folder per TV list (e.g. DVB-T and satellite favourites)
+            children = [
+                _directory(f"{GUIDE_LIST_PREFIX}{index}", lst["name"], MediaClass.CHANNEL)
+                for index, lst in enumerate(lists_)
+            ]
+            return _directory(BROWSE_GUIDE, BROWSE_FOLDERS[BROWSE_GUIDE], MediaClass.DIRECTORY, children)
+        children = self._guide_channel_items(lists_[0]["channels"] if lists_ else [])
         return _directory(BROWSE_GUIDE, BROWSE_FOLDERS[BROWSE_GUIDE], MediaClass.CHANNEL, children)
+
+    def _browse_guide_list(self, media_content_id: str) -> BrowseMedia:
+        index = media_content_id[len(GUIDE_LIST_PREFIX):]
+        lists_ = self._guide_lists()
+        if not index.isdigit() or int(index) >= len(lists_):
+            raise BrowseError(f"Unknown guide list: {media_content_id}")
+        lst = lists_[int(index)]
+        return _directory(
+            media_content_id, lst["name"], MediaClass.CHANNEL, self._guide_channel_items(lst["channels"])
+        )
 
     async def _async_browse_guide(self, parts: list[str]) -> BrowseMedia:
         """Guide pages: a channel's days, a day's programmes, or one programme's actions."""
@@ -358,6 +424,8 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
                     self._programme_title(p),
                     MediaClass.DIRECTORY,
                     media_class=MediaClass.EPISODE,
+                    # Looked up only when shown (async_get_browse_image)
+                    thumbnail=self.get_browse_image_url(MEDIA_TYPE_PROGRAMME, f"{day_id}/{p['start']}"),
                 )
                 for p in on_day
             ]
@@ -511,13 +579,12 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         return _directory(BROWSE_RECORDINGS, BROWSE_FOLDERS[BROWSE_RECORDINGS], MediaClass.EPISODE, children)
 
     async def _async_recording_image(self, rec: dict[str, Any]) -> str | None:
-        """TMDB artwork for the title (if set up), else the TV's thumbnail if it has made one.
+        """Programme artwork for the title, else the TV's thumbnail if it has made one.
 
         The TV's thumbnail is a frame from the start of the recording (often an
-        ident or black), made only on first playback, so TMDB's is preferred.
+        ident or black), made only on first playback, so the artwork is preferred.
         """
-        tmdb = self.coordinator.tmdb
-        if tmdb and (artwork := await tmdb.async_lookup(rec["title"])):
+        if artwork := await self.coordinator.async_lookup_artwork(rec["title"]):
             return artwork
         locator, url = rec["locator"], rec["image"]
         if url and locator not in self._tv_thumbnails:
@@ -537,11 +604,61 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         media_content_id: str,
         media_image_id: str | None = None,
     ) -> tuple[bytes | None, str | None]:
-        """Fetch a recording's thumbnail (from the TV or TMDB) for HA's media proxy."""
+        """Picture for HA's media proxy: a channel logo fitted to a tile, a guide programme's
+        artwork (else its channel's logo), or a recording's thumbnail."""
+        if media_content_id.startswith(LOGO_PREFIX):
+            channel = self.coordinator.channel_by_key(media_content_id[len(LOGO_PREFIX):])
+            return await self.coordinator.async_channel_logo_image(channel, tile=True)
+        if media_content_id.startswith(GUIDE_PREFIX):
+            parts = media_content_id[len(GUIDE_PREFIX):].split("/")
+            image = await self.coordinator.async_programme_image(await self._async_guide_title(parts))
+            if image[0]:
+                return image
+            # No artwork: the channel's logo
+            return await self.coordinator.async_channel_logo_image(
+                self.coordinator.channel_by_key(parts[0]), tile=True
+            )
+        if title := self._recording_titles.get(media_content_id):
+            image = await self.coordinator.async_programme_image(title)
+            if image[0]:
+                return image
+        # The TV's own thumbnail of the recording
         url = self._recording_images.get(media_content_id)
         if not url:
             return None, None
         return await self._async_fetch_image(url)
+
+    async def _async_guide_title(self, parts: list[str]) -> str | None:
+        """The programme title of guide/<channel key>/<day>/<start>, or None."""
+        channel = self.coordinator.channel_by_key(parts[0])
+        if not channel or len(parts) != 3:
+            return None
+        programmes = await self.coordinator.async_get_guide(channel)  # cached
+        programme = next((p for p in programmes if str(p["start"]) == parts[2]), None)
+        return programme["title"] if programme else None
+
+    async def async_get_media_image(self) -> tuple[bytes | None, str | None]:
+        """The picture for media_image_url, from the image cache when it is there."""
+        if self.coordinator.playback_mode == "drplus":
+            if title := self.coordinator.recording_title:
+                image = await self.coordinator.async_programme_image(title)
+                if image[0]:
+                    return image
+            return await super().async_get_media_image()  # the TV's thumbnail
+        if not self._channel:
+            return None, None
+        if title := self._event.get("name"):
+            image = await self.coordinator.async_programme_image(title)
+            if image[0]:
+                return image
+        return await self.coordinator.async_channel_logo_image(self._channel, tile=False)
+
+    def _logo_thumbnail(self, channel: dict[str, str]) -> str | None:
+        """Image proxy URL of a channel's logo fitted to a tile, or None if it has no logo."""
+        if not self.coordinator.channel_logo(channel):
+            return None
+        key = self.coordinator.channel_key(channel)
+        return self.get_browse_image_url(MEDIA_TYPE_LOGO, f"{LOGO_PREFIX}{key}")
 
     async def async_play_media(self, media_type: str, media_id: str, **kwargs: Any) -> None:
         """Switch to a channel/input given its locator, name or favourite number,
@@ -663,6 +780,7 @@ def _directory(
     children_class: MediaClass,
     children: list[BrowseMedia] | None = None,
     media_class: MediaClass = MediaClass.DIRECTORY,
+    thumbnail: str | None = None,
 ) -> BrowseMedia:
     return BrowseMedia(
         title=title,
@@ -673,6 +791,7 @@ def _directory(
         can_expand=True,
         children=children,
         children_media_class=children_class,
+        thumbnail=thumbnail,
     )
 
 

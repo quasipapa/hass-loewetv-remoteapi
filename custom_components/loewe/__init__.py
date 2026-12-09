@@ -1,3 +1,5 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): options applied on change, image caches flushed at shutdown.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Loewe TV integration for Home Assistant."""
 from __future__ import annotations
 
@@ -6,8 +8,8 @@ import logging
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import ATTR_ENTITY_ID, ENTITY_MATCH_ALL
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.const import ATTR_ENTITY_ID, ENTITY_MATCH_ALL, EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
@@ -20,7 +22,6 @@ from .const import (
     CONF_RESOURCE_PATH,
     CONF_TV_MAC,
     CONF_CLIENT_MAC,
-    CONF_TMDB_API_KEY,
     DEFAULT_RESOURCE_PATH,
     PLATFORMS,
 )
@@ -173,6 +174,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: LoeweConfigEntry) -> boo
 
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
+
+    async def _async_flush_caches(_event: Event) -> None:
+        await coordinator.async_flush_caches()
+
+    # The image caches' last-use times (for their clean-up) are written at shutdown
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_flush_caches))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -184,7 +191,7 @@ async def _async_entry_updated(hass: HomeAssistant, entry: LoeweConfigEntry) -> 
     data, so only the options are looked at.
     """
     coordinator = entry.runtime_data
-    if coordinator.set_tmdb_key(entry.options.get(CONF_TMDB_API_KEY)):
+    if coordinator.apply_options(entry.options):
         await coordinator.async_request_refresh()
 
 
@@ -217,4 +224,5 @@ def _async_update_tv_identity(
 
 async def async_unload_entry(hass: HomeAssistant, entry: LoeweConfigEntry) -> bool:
     """Unload a Loewe TV config entry."""
+    await entry.runtime_data.async_flush_caches()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

@@ -1,3 +1,5 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): image cache option.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Constants for Loewe TV integration."""
 
 from homeassistant.const import Platform
@@ -14,6 +16,7 @@ CONF_CLIENT_MAC = "client_mac"
 
 # Options
 CONF_TMDB_API_KEY = "tmdb_api_key"
+CONF_CACHE_DISABLED = "cache_disabled"
 
 DEFAULT_RESOURCE_PATH = "/loewe_tablet_0001"
 DEFAULT_POLL_INTERVAL = 10

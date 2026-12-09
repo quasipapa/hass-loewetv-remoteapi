@@ -1,6 +1,9 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): several channel lists per tuner, TVmaze artwork, channel logos, image cache.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Coordinator for Loewe TV integration (stateless single-source session)."""
 
 from __future__ import annotations
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, Optional
 from xml.sax.saxutils import escape
@@ -17,11 +20,13 @@ from .const import (
     CONF_CLIENT_ID,
     CONF_FCID,
     CONF_TMDB_API_KEY,
+    CONF_CACHE_DISABLED,
     LOEWE_RC_CODES,
     RC_ALPHABET,
 )
 from .network import async_send_wol
-from .tmdb import TmdbArtwork
+from .artwork import ProgrammeArtwork
+from .logos import ChannelLogos
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -116,7 +121,10 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.device_name: Optional[str] = None
         self._reachable = True
 
-        # Channel lists (loaded with the AV sources) and the now-playing cache
+        # Channel lists (loaded with the AV sources) and the now-playing cache.
+        # *_lists keep each TV list ({"name", "channels"}); *_channels are all of them in one
+        self.favourite_lists: list[dict[str, Any]] = []
+        self.channel_lists: list[dict[str, Any]] = []
         self.favourite_channels: list[dict[str, str]] = []
         self.all_channels: list[dict[str, str]] = []
         self._channels_by_uuid: dict[str, dict[str, str]] = {}
@@ -143,9 +151,10 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._timers_due_at = 0.0  # wall-clock time of the next timer start/end
         # Programme guide per channel key: (fetched at, programmes)
         self._guides: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-        self.tmdb: Optional[TmdbArtwork] = None
-        self._tmdb_key: Optional[str] = None
-        self.set_tmdb_key(entry.options.get(CONF_TMDB_API_KEY) if entry else None)
+        # Programme artwork: TVmaze always, TMDB as well when a key is set in the options
+        self.artwork_source = ProgrammeArtwork(hass)
+        self.logos = ChannelLogos(hass)
+        self.apply_options(entry.options if entry else {})
 
         # Session IDs and MACs persisted in the config entry (none during the config flow)
         data = entry.data if entry else {}
@@ -540,33 +549,48 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         View names are prefixed by type (per the API spec): "avlist" for AV
         inputs, "favlist" for favourites and "fastscan" for the full network
-        list. The first list of each type is used.
+        lists. The first AV list is used. A TV with several tuners (e.g. DVB-T
+        and satellite) has a favourites list and a full list per tuner, and can
+        be tuned from any of them, so every one of those is loaded.
         """
         lists_ = await self.async_get_channel_lists()
         if not lists_:
             _LOGGER.debug("No channel lists available; will retry on the next poll")
             return
 
-        def first(prefix: str) -> Optional[dict[str, Any]]:
-            return next((c for c in lists_ if c["view"].lower().startswith(prefix)), None)
+        def of_type(prefix: str) -> list[dict[str, Any]]:
+            return [c for c in lists_ if c["view"].lower().startswith(prefix)]
 
         # The AV list is historically named '#3051'; fall back to the view prefix
-        avlist = next((c for c in lists_ if c.get("name") == "#3051"), None) or first("avlist")
-        favlist = first("favlist")
-        fulllist = first("fastscan")
+        avlist = next((c for c in lists_ if c.get("name") == "#3051"), None) or next(
+            iter(of_type("avlist")), None
+        )
 
         self._avlist_view = avlist["view"] if avlist else None
         self.available_sources = await self.async_get_channel_list(avlist["view"]) if avlist else []
         self._av_names_attempts = 0
         self._av_names_checked_at = time.monotonic()
-        self.favourite_channels = await self.async_get_channel_list(favlist["view"]) if favlist else []
-        self.all_channels = await self.async_get_channel_list(fulllist["view"]) if fulllist else []
+        self.favourite_lists = await self._async_get_channel_lists_of(of_type("favlist"))
+        self.channel_lists = await self._async_get_channel_lists_of(of_type("fastscan"))
+        self.favourite_channels = [c for lst in self.favourite_lists for c in lst["channels"]]
+        self.all_channels = [c for lst in self.channel_lists for c in lst["channels"]]
         self._index_channels()
         self._sources_loaded = True
+        await self.logos.async_load()
         _LOGGER.info(
             "Loaded %d AV sources, %d favourite channels, %d channels in total",
             len(self.available_sources), len(self.favourite_channels), len(self.all_channels),
         )
+
+    async def _async_get_channel_lists_of(
+        self, lists_: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Load the given channel lists as [{"name", "channels"}], leaving out empty ones."""
+        loaded = []
+        for lst in lists_:
+            if channels := await self.async_get_channel_list(lst["view"]):
+                loaded.append({"name": lst.get("name") or lst["view"], "channels": channels})
+        return loaded
 
     async def _async_refresh_av_names_on_input(self) -> None:
         """Re-read the AV input names while one is showing (CEC renames, see AV_NAMES_REFRESH)."""
@@ -660,16 +684,55 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return item
         return next((c for c in self.favourite_channels if c.get("number") == query), None)
 
+    def apply_options(self, options: Mapping[str, Any]) -> bool:
+        """Use the options (TMDB key, cache on/off); True if the artwork source changed."""
+        enabled = not options.get(CONF_CACHE_DISABLED, False)
+        self.artwork_source.cache.enabled = self.logos.cache.enabled = enabled
+        return self.set_tmdb_key(options.get(CONF_TMDB_API_KEY))
+
     def set_tmdb_key(self, api_key: Optional[str]) -> bool:
-        """Turn programme artwork on (a TMDB API key) or off (None/empty); True if changed."""
-        api_key = (api_key or "").strip() or None
-        if api_key == self._tmdb_key:
+        """Use TMDB for artwork as well (an API key) or not (None/empty); True if changed."""
+        if not self.artwork_source.set_tmdb_key(api_key):
             return False
-        self._tmdb_key = api_key
-        self.tmdb = TmdbArtwork(self.hass, api_key) if api_key else None
         self.artwork = None
         self._event_expires = 0.0  # look the current programme up on the next poll
         return True
+
+    async def async_programme_image(self, title: Optional[str]) -> tuple[Optional[bytes], Optional[str]]:
+        """A programme title's picture (from the image cache, else online), or (None, None)."""
+        return await self.artwork_source.async_image(title)
+
+    async def async_channel_logo_image(
+        self, channel: Optional[dict[str, str]], tile: bool
+    ) -> tuple[Optional[bytes], Optional[str]]:
+        """A channel's logo as published, or fitted to a 2:3 browser tile: (PNG, type) or (None, None)."""
+        url = self.channel_logo(channel)
+        content = await self.logos.async_image(url, tile) if url else None
+        return (content, "image/png") if content else (None, None)
+
+    async def async_clear_logo_cache(self) -> None:
+        """Delete the cached channel logos; they are fetched again when next shown."""
+        await self.logos.async_clear()
+        await self.logos.async_load()
+
+    async def async_clear_artwork_cache(self) -> None:
+        """Delete the cached programme pictures; titles are looked up again when next shown."""
+        await self.artwork_source.async_clear()
+        self.artwork = None
+        self._event_expires = 0.0  # look the current programme up on the next poll
+
+    async def async_flush_caches(self) -> None:
+        """Write the image caches' indexes (last-use times) to disk."""
+        await self.artwork_source.cache.async_flush()
+        await self.logos.cache.async_flush()
+
+    def channel_logo(self, channel: Optional[dict[str, str]]) -> Optional[str]:
+        """Logo URL for a TV channel (matched by name), or None."""
+        return self.logos.url_for(channel.get("name")) if channel else None
+
+    async def async_lookup_artwork(self, title: Optional[str]) -> Optional[str]:
+        """Artwork for a programme title (TVmaze, and TMDB if set up), or None."""
+        return await self.artwork_source.async_lookup(title)
 
     def _clear_now_playing(self) -> None:
         self.current_channel = None
@@ -718,9 +781,7 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.current_channel
             )
         self._event_locator = self.current_locator
-        self.artwork = (
-            await self.tmdb.async_lookup(self.current_event.get("name")) if self.tmdb else None
-        )
+        self.artwork = await self.async_lookup_artwork(self.current_event.get("name"))
 
         start = self.current_event.get("start")
         duration = self.current_event.get("duration")

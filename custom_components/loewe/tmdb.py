@@ -1,3 +1,5 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): umlaut-aware title matching, network errors told apart from no match.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Programme artwork from The Movie Database (TMDB).
 
 The TV's EPG gives a programme title but no picture, so the title is looked
@@ -10,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import unicodedata
 from typing import Any, Optional
 
 import aiohttp
@@ -34,6 +37,10 @@ class TmdbAuthError(Exception):
     """TMDB rejected the API key."""
 
 
+class SourceError(Exception):
+    """An artwork source could not be asked (network error): not the same as "no match"."""
+
+
 def clean_title(title: str) -> tuple[str, Optional[int]]:
     """Strip EPG decorations from a programme title; returns (title, year or None)."""
     title = _ELLIPSIS.sub("", title.strip())
@@ -45,9 +52,15 @@ def clean_title(title: str) -> tuple[str, Optional[int]]:
     return title.strip(), year
 
 
+# German umlauts as sources spell them out ("Ungelöst" / "ungeloest"); casefold already makes ß "ss"
+_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+
+
 def _fold(title: str) -> str:
-    """Comparison form of a title: lower case, "&" as "and", no punctuation or spaces."""
-    title = title.casefold().replace("&", "and")
+    """Comparison form of a title: lower case, umlauts spelled out, no other accents,
+    "&" as "and", no punctuation or spaces."""
+    title = title.casefold().translate(_UMLAUTS).replace("&", "and")
+    title = "".join(c for c in unicodedata.normalize("NFKD", title) if not unicodedata.combining(c))
     return re.sub(r"[\W_]+", "", title)
 
 
@@ -93,12 +106,23 @@ class TmdbArtwork:
         self._cache: dict[str, Optional[str]] = {}
         self._disabled = False
 
+    def clear(self) -> None:
+        """Forget the titles looked up so far."""
+        self._cache.clear()
+
     async def async_validate(self) -> None:
         """Check the API key; raises TmdbAuthError if rejected, aiohttp/timeout errors if unreachable."""
         await self._get("/authentication")
 
     async def async_lookup(self, title: Optional[str]) -> Optional[str]:
         """Return an image URL for a programme title, or None if there is no confident match."""
+        try:
+            return await self.async_search(title)
+        except SourceError:
+            return None
+
+    async def async_search(self, title: Optional[str]) -> Optional[str]:
+        """Like async_lookup, but raises SourceError when TMDB can't be reached."""
         if not title or self._disabled:
             return None
         if title in self._cache:
@@ -121,7 +145,7 @@ class TmdbArtwork:
                 "TMDB lookup for %r failed: %s %s",
                 query, type(err).__name__, getattr(err, "status", ""),
             )
-            return None
+            raise SourceError from None
 
         match = best_match(data.get("results") or [], query, year)
         url = None

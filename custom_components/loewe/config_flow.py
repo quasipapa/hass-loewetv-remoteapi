@@ -1,3 +1,5 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): options menu with settings, image cache switch and cache clearing.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Config flow for Loewe TV integration."""
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -27,11 +30,14 @@ from .const import (
     CONF_TV_MAC,
     CONF_CLIENT_MAC,
     CONF_TMDB_API_KEY,
+    CONF_CACHE_DISABLED,
     DEFAULT_RESOURCE_PATH,
 )
 from .coordinator import LoeweTVCoordinator
 from .network import async_get_device_mac
 from .parsers import device_mac
+from .artwork import ProgrammeArtwork
+from .logos import ChannelLogos
 from .tmdb import TmdbArtwork, TmdbAuthError
 
 _LOGGER = logging.getLogger(__name__)
@@ -152,13 +158,39 @@ class LoeweTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class LoeweTVOptionsFlow(config_entries.OptionsFlow):
-    """Options: the TMDB API key used for programme artwork."""
+    """Options: a menu of the settings (TMDB key, image cache on/off) and clearing the image caches."""
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    def _entry(self) -> config_entries.ConfigEntry:
         # The handler is the entry ID (works on HA versions before OptionsFlow.config_entry)
-        entry = self.hass.config_entries.async_get_entry(self.handler)
+        return self.hass.config_entries.async_get_entry(self.handler)
+
+    def _coordinator(self) -> LoeweTVCoordinator | None:
+        return getattr(self._entry(), "runtime_data", None)
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        return self.async_show_menu(
+            step_id="init", menu_options=["settings", "clear_logos", "clear_artwork"]
+        )
+
+    async def async_step_clear_logos(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Delete the cached channel logos; they are fetched again when next shown."""
+        if coordinator := self._coordinator():
+            await coordinator.async_clear_logo_cache()
+        else:  # integration not running: just the files
+            await ChannelLogos(self.hass).async_clear()
+        return self.async_abort(reason="logos_cleared")
+
+    async def async_step_clear_artwork(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Delete the cached programme pictures; titles are looked up again when next shown."""
+        if coordinator := self._coordinator():
+            await coordinator.async_clear_artwork_cache()
+        else:
+            await ProgrammeArtwork(self.hass).async_clear()
+        return self.async_abort(reason="artwork_cleared")
+
+    async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """The TMDB API key for programme artwork, and whether to keep pictures in the cache."""
+        entry = self._entry()
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -172,15 +204,22 @@ class LoeweTVOptionsFlow(config_entries.OptionsFlow):
                     errors["base"] = "tmdb_cannot_connect"
             if not errors:
                 return self.async_create_entry(
-                    data={**entry.options, CONF_TMDB_API_KEY: api_key}
+                    data={
+                        **entry.options,
+                        CONF_TMDB_API_KEY: api_key,
+                        CONF_CACHE_DISABLED: bool(user_input.get(CONF_CACHE_DISABLED, False)),
+                    }
                 )
 
-        current = entry.options.get(CONF_TMDB_API_KEY, "")
         schema = vol.Schema(
             {
                 vol.Optional(
-                    CONF_TMDB_API_KEY, description={"suggested_value": current}
+                    CONF_TMDB_API_KEY,
+                    description={"suggested_value": entry.options.get(CONF_TMDB_API_KEY, "")},
                 ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                vol.Optional(
+                    CONF_CACHE_DISABLED, default=entry.options.get(CONF_CACHE_DISABLED, False)
+                ): BooleanSelector(),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)

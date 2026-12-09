@@ -22,15 +22,28 @@
     "step": {
       "init": {
         "title": "Loewe TV options",
-        "description": "Programme artwork: the TV's guide has no pictures, so programme titles can be looked up on The Movie Database (TMDB). Enter a free TMDB API key (themoviedb.org > Settings > API, the \"API Key\", not the Read Access Token) to turn this on, or clear it to turn it off.",
+        "menu_options": {
+          "settings": "Settings",
+          "clear_logos": "Delete channel logos",
+          "clear_artwork": "Delete programme pictures"
+        }
+      },
+      "settings": {
+        "title": "Loewe TV settings",
+        "description": "Programme artwork: the TV's guide has no pictures, so programme titles are looked up on TVmaze (TV series, no account needed). For films as well, enter a free TMDB API key (themoviedb.org > Settings > API, the \"API Key\", not the Read Access Token); clear it to use TVmaze only. Logos and pictures are kept in Home Assistant's cache folder (/config/.cache/loewe), so they are only fetched once; turn the cache off to always fetch them online.",
         "data": {
-          "tmdb_api_key": "TMDB API key"
+          "tmdb_api_key": "TMDB API key",
+          "cache_disabled": "Turn the image cache off"
         }
       }
     },
     "error": {
       "invalid_tmdb_key": "TMDB did not accept this API key",
       "tmdb_cannot_connect": "Could not reach TMDB to check the key; try again"
+    },
+    "abort": {
+      "logos_cleared": "The channel logos were deleted. They are fetched again when next shown.",
+      "artwork_cleared": "The programme pictures were deleted. Titles are looked up again when next shown."
     }
   }
 }

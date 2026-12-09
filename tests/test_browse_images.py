@@ -1,0 +1,230 @@
+# Copyright 2026 quasipapa
+# SPDX-License-Identifier: Apache-2.0
+"""Channel logos in the media browser and programme images in the guide."""
+
+from __future__ import annotations
+
+import io
+from urllib.parse import unquote
+
+import pytest
+from PIL import Image
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.loewe.const import DOMAIN
+from custom_components.loewe.coordinator import LoeweTVCoordinator
+from custom_components.loewe.media_player import LoeweTVMediaPlayer
+
+from .test_channel_lists import CHANNEL_LISTS, CHANNELS, SAT_ARTE, SAT_ERSTE
+
+LISTING = "https://api.github.com/repos/tv-logo/tv-logos/contents/countries/{}"
+CDN = "https://cdn.jsdelivr.net/gh/tv-logo/tv-logos@main/countries/{}/{}"
+TVMAZE = "https://api.tvmaze.com/search/shows"
+ERSTE_LOGO = CDN.format("germany", "das-erste-de.png")
+ARTE_LOGO = CDN.format("international", "arte-int.png")
+PROXY = "/api/media_player_proxy/media_player.loewe_tv/browse_media/"
+
+
+def _png(width: int, height: int) -> bytes:
+    """A wide, opaque red logo as the collection has them."""
+    out = io.BytesIO()
+    Image.new("RGBA", (width, height), (200, 0, 0, 255)).save(out, "PNG")
+    return out.getvalue()
+
+
+def _content_id(thumbnail: str) -> str:
+    """The media_content_id in an image proxy URL (.../browse_media/<type>/<id>?token=...)."""
+    return unquote(thumbnail.split("/browse_media/", 1)[1].split("?")[0].split("/", 1)[1])
+
+
+def _assert_tile(content: bytes) -> None:
+    """A 2:3 picture with the logo whole in its middle and transparent around it."""
+    image = Image.open(io.BytesIO(content))
+    width, height = image.size
+    assert width * 3 == height * 2
+    assert image.getpixel((width // 2, height // 2))[3] == 255  # the logo
+    assert image.getpixel((2, 2))[3] == 0  # padding
+    left, top, right, bottom = image.getbbox()
+    assert left > 0 and right < width  # not cropped at the sides
+
+
+@pytest.fixture
+async def player(hass, aioclient_mock):
+    hass.config.country = "DE"
+    aioclient_mock.get(LISTING.format("germany"), json=[{"name": "das-erste-de.png", "type": "file"}])
+    aioclient_mock.get(LISTING.format("international"), json=[{"name": "arte-int.png", "type": "file"}])
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "192.0.2.1"})
+    entry.add_to_hass(hass)
+    coordinator = LoeweTVCoordinator(hass, "192.0.2.1", "/loewe_tablet_0001", entry)
+
+    async def channel_lists():
+        return [lst for lst in CHANNEL_LISTS if lst["view"] != "favlistsl71b4c3ef"]  # SAT favourites only
+
+    async def channel_list(view_id: str):
+        return CHANNELS[view_id]
+
+    coordinator.async_get_channel_lists = channel_lists
+    coordinator.async_get_channel_list = channel_list
+    await coordinator.async_refresh_sources()
+    entity = LoeweTVMediaPlayer(coordinator, entry)
+    entity.hass = hass
+    entity.entity_id = "media_player.loewe_tv"
+    return entity
+
+
+def _programmes(channel_key: str) -> list[dict]:
+    now = int(dt_util.utcnow().timestamp())
+    return [
+        {"title": "Wilsberg - Unser tägliches Brot", "start": now - 600, "end": now + 3000,
+         "description": "", "channel_id": channel_key},
+        {"title": "heute journal", "start": now + 3000, "end": now + 4800,
+         "description": "", "channel_id": channel_key},
+    ]
+
+
+async def test_favourites_show_channel_logos_fitted_to_the_tiles(player, aioclient_mock):
+    aioclient_mock.get(ERSTE_LOGO, content=_png(512, 137), headers={"Content-Type": "image/png"})
+    aioclient_mock.get(ARTE_LOGO, content=_png(512, 300), headers={"Content-Type": "image/png"})
+    folder = await player.async_browse_media(media_content_id="favourites")
+
+    assert all(child.thumbnail.startswith(PROXY) for child in folder.children)
+    for child in folder.children:
+        content, content_type = await player.async_get_browse_image(
+            child.media_content_type, _content_id(child.thumbnail)
+        )
+        assert content_type == "image/png"
+        _assert_tile(content)
+
+
+async def test_inputs_have_no_logos(player):
+    folder = await player.async_browse_media(media_content_id="inputs")
+
+    assert folder.children
+    assert all(child.thumbnail is None for child in folder.children)
+
+
+async def test_guide_channels_show_logos(player):
+    guide = await player.async_browse_media(media_content_id="guide")
+
+    assert [_content_id(child.thumbnail) for child in guide.children] == [
+        f"logo/{player.coordinator.channel_key(SAT_ERSTE)}",
+        f"logo/{player.coordinator.channel_key(SAT_ARTE)}",
+    ]
+
+
+async def test_channel_without_logo_has_no_thumbnail(player):
+    player.coordinator.logos._folders.clear()  # nothing matches
+    player.coordinator.logos._retry_at = float("inf")
+
+    folder = await player.async_browse_media(media_content_id="favourites")
+
+    assert all(child.thumbnail is None for child in folder.children)
+
+
+async def test_guide_programmes_load_artwork_through_the_proxy(player, aioclient_mock):
+    key = player.coordinator.channel_key(SAT_ERSTE)
+
+    async def guide(channel, **kwargs):
+        return _programmes(key)
+
+    player.coordinator.async_get_guide = guide
+    aioclient_mock.get(TVMAZE, params={"q": "Wilsberg - Unser tägliches Brot"}, json=[])
+    aioclient_mock.get(TVMAZE, params={"q": "Wilsberg"}, json=[
+        {"score": 1, "show": {"name": "Wilsberg", "premiered": "1995-01-01",
+                              "image": {"original": "https://img/wilsberg.jpg"}}},
+    ])
+    aioclient_mock.get(TVMAZE, params={"q": "heute journal"}, json=[])
+    aioclient_mock.get("https://img/wilsberg.jpg", content=b"wilsberg", headers={"Content-Type": "image/jpeg"})
+    aioclient_mock.get(ERSTE_LOGO, content=_png(512, 137), headers={"Content-Type": "image/png"})
+
+    day = dt_util.now().date().isoformat()
+    listing = await player.async_browse_media(media_content_id=f"guide/{key}/{day}")
+    thumbnails = [child.thumbnail for child in listing.children]
+
+    assert all(t and t.startswith("/api/media_player_proxy/media_player.loewe_tv/browse_media/") for t in thumbnails)
+
+    images = [
+        await player.async_get_browse_image(child.media_content_type, _content_id(child.thumbnail))
+        for child in listing.children
+    ]
+
+    assert images[0] == (b"wilsberg", "image/jpeg")
+    assert images[1][1] == "image/png"  # no artwork: the logo, fitted to the tile
+    _assert_tile(images[1][0])
+
+
+async def test_media_player_falls_back_to_the_channel_logo(player):
+    player.coordinator.current_channel = SAT_ERSTE
+    player.coordinator.data = {"channel": SAT_ERSTE, "artwork": None, "device": {}}
+
+    assert player.media_image_url == ERSTE_LOGO
+
+    player.coordinator.data = {"channel": SAT_ARTE, "artwork": "https://img/x.jpg", "device": {}}
+    player.coordinator.current_channel = SAT_ARTE
+
+    assert player.media_image_url == "https://img/x.jpg"
+
+
+async def test_media_player_picture_is_the_logo_when_there_is_no_artwork(player, aioclient_mock):
+    aioclient_mock.get(TVMAZE, params={"q": "heute journal"}, json=[])
+    aioclient_mock.get(ERSTE_LOGO, content=_png(512, 137), headers={"Content-Type": "image/png"})
+    player.coordinator.current_channel = SAT_ERSTE
+    player.coordinator.data = {
+        "channel": SAT_ERSTE, "event": {"name": "heute journal"}, "artwork": None, "device": {},
+    }
+
+    assert await player.async_get_media_image() == (_png(512, 137), "image/png")
+
+
+async def test_media_player_picture_is_the_programme_artwork(player, aioclient_mock):
+    aioclient_mock.get(TVMAZE, params={"q": "Tatort"}, json=[
+        {"score": 1, "show": {"name": "Tatort", "image": {"original": "https://img/tatort.jpg"}}},
+    ])
+    aioclient_mock.get("https://img/tatort.jpg", content=b"tatort", headers={"Content-Type": "image/jpeg"})
+    player.coordinator.current_channel = SAT_ERSTE
+    player.coordinator.data = {
+        "channel": SAT_ERSTE, "event": {"name": "Tatort"}, "artwork": "https://img/tatort.jpg", "device": {},
+    }
+
+    assert await player.async_get_media_image() == (b"tatort", "image/jpeg")
+
+
+async def test_pictures_are_served_from_the_cache_once_fetched(player, aioclient_mock):
+    """After the first time, logos and artwork come from disk: no network needed."""
+    key = player.coordinator.channel_key(SAT_ERSTE)
+
+    async def guide(channel, **kwargs):
+        return _programmes(key)
+
+    player.coordinator.async_get_guide = guide
+    aioclient_mock.get(TVMAZE, params={"q": "Tatort"}, json=[
+        {"score": 1, "show": {"name": "Tatort", "image": {"original": "https://img/tatort.jpg"}}},
+    ])
+    aioclient_mock.get(TVMAZE, params={"q": "Wilsberg - Unser tägliches Brot"}, json=[])
+    aioclient_mock.get(TVMAZE, params={"q": "Wilsberg"}, json=[])
+    aioclient_mock.get(TVMAZE, params={"q": "heute journal"}, json=[])
+    aioclient_mock.get("https://img/tatort.jpg", content=b"tatort", headers={"Content-Type": "image/jpeg"})
+    aioclient_mock.get(ERSTE_LOGO, content=_png(512, 137), headers={"Content-Type": "image/png"})
+    player.coordinator.current_channel = SAT_ERSTE
+    player.coordinator.data = {
+        "channel": SAT_ERSTE, "event": {"name": "Tatort"}, "artwork": "https://img/tatort.jpg", "device": {},
+    }
+    day = dt_util.now().date().isoformat()
+
+    async def everything(entity):
+        listing = await entity.async_browse_media(media_content_id=f"guide/{key}/{day}")
+        favourites = await entity.async_browse_media(media_content_id="favourites")
+        tiles = [
+            await entity.async_get_browse_image(child.media_content_type, _content_id(child.thumbnail))
+            for child in [*listing.children, favourites.children[0]]
+        ]
+        return tiles, await entity.async_get_media_image()
+
+    first = await everything(player)
+    aioclient_mock.clear_requests()  # from now on any request fails the test
+    fresh = LoeweTVMediaPlayer(player.coordinator, player.coordinator._entry)
+    fresh.hass, fresh.entity_id = player.hass, player.entity_id
+
+    assert await everything(fresh) == first
+    assert first[1] == (b"tatort", "image/jpeg")
