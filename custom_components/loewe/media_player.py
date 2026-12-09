@@ -1,4 +1,4 @@
-# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): media browser per channel list, logos and programme pictures, pictures from the image cache.
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): media browser per channel list, logos and programme pictures, pictures from the image cache, volume through an HDMI-CEC amplifier.
 # Licensed under the Apache License 2.0; see LICENSE.
 """Media Player platform for Loewe TV."""
 
@@ -20,16 +20,17 @@ from homeassistant.components.media_player import (
     MediaType,
 )
 from homeassistant.const import STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 
-from .const import LOEWE_HDR_CODES, RC_ALPHABET_HDR
+from .const import LOEWE_HDR_CODES, LOEWE_RC_CODES, RC_ALPHABET_HDR
 from .coordinator import LoeweConfigEntry, LoeweTVCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,11 +68,11 @@ MEDIA_TYPE_LOGO = "loewe_logo"
 BASE_FEATURES = (
     MediaPlayerEntityFeature.TURN_ON
     | MediaPlayerEntityFeature.TURN_OFF
-    | MediaPlayerEntityFeature.VOLUME_SET
-    | MediaPlayerEntityFeature.VOLUME_MUTE
     | MediaPlayerEntityFeature.SELECT_SOURCE
     | MediaPlayerEntityFeature.BROWSE_MEDIA
     | MediaPlayerEntityFeature.PLAY_MEDIA
+    | MediaPlayerEntityFeature.VOLUME_STEP
+    | MediaPlayerEntityFeature.VOLUME_MUTE
 )
 # While a recording plays. HA has no fast-forward/rewind actions, so next and
 # previous track send the recorder's FF and REW keys
@@ -108,6 +109,51 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         self._recording_channels: dict[str, str] = {}
         # Recordings whose TV thumbnail exists: the TV makes one on first playback, and keeps it
         self._tv_thumbnails: set[str] = set()
+        # The amplifier media player followed for volume, and how to stop following it
+        self._tracked_amplifier: str | None = None
+        self._untrack_amplifier: CALLBACK_TYPE | None = None
+
+    # ---------- Amplifier ----------
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._track_amplifier()
+        self.async_on_remove(self._stop_tracking_amplifier)
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._track_amplifier()  # the chosen amplifier may have changed in the options
+        super()._handle_coordinator_update()
+
+    @callback
+    def _track_amplifier(self) -> None:
+        """Follow the chosen amplifier media player's state: its volume, mute, and being usable."""
+        entity_id = self.coordinator.amplifier_entity
+        if entity_id == self._tracked_amplifier:
+            return
+        self._stop_tracking_amplifier()
+        self._tracked_amplifier = entity_id
+        if entity_id:
+            self._untrack_amplifier = async_track_state_change_event(
+                self.hass, entity_id, self._async_amplifier_changed
+            )
+
+    @callback
+    def _stop_tracking_amplifier(self) -> None:
+        if self._untrack_amplifier:
+            self._untrack_amplifier()
+        self._untrack_amplifier = self._tracked_amplifier = None
+
+    @callback
+    def _async_amplifier_changed(self, event: Event[EventStateChangedData]) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def _amplifier_level(self) -> tuple[bool, float | None]:
+        """(True, level) of the amplifier media player while the slider goes to it, else (False, None)."""
+        if (entity_id := self.coordinator.volume_entity) is None:
+            return False, None
+        state = self.coordinator.hass.states.get(entity_id)
+        return True, state.attributes.get("volume_level") if state else None
 
     # ---------- State ----------
     @property
@@ -135,11 +181,22 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
 
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
-        """Transport controls only while a recording plays."""
-        return BASE_FEATURES | RECORDING_FEATURES if self._recording else BASE_FEATURES
+        """Transport controls only while a recording plays; the slider only where it can go.
+
+        With the TV playing through an amplifier, its volume keys reach the
+        amplifier over HDMI-CEC but SetVolume doesn't: the slider needs the
+        amplifier's own media player.
+        """
+        features = BASE_FEATURES
+        if not self.coordinator.sound_output or self.coordinator.volume_entity:
+            features |= MediaPlayerEntityFeature.VOLUME_SET
+        return features | RECORDING_FEATURES if self._recording else features
 
     @property
     def volume_level(self) -> float | None:
+        from_amplifier, level = self._amplifier_level
+        if from_amplifier:
+            return level
         device = (self.coordinator.data or {}).get("device", {})
         if (volume := device.get("volume")) is not None:
             level = volume / 1_000_000
@@ -153,6 +210,7 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
 
     @property
     def is_volume_muted(self) -> bool | None:
+        """As the TV reports it, also with an amplifier: the TV follows its mute over CEC."""
         device = (self.coordinator.data or {}).get("device", {})
         return device.get("mute")
 
@@ -238,10 +296,18 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         # Stable id of the AV input showing (e.g. "hdmi3"): its name follows the
         # HDMI-CEC device plugged in, the port doesn't
         port = self.coordinator.current_source_port
+        device = (self.coordinator.data or {}).get("device") or {}
+        # The HDMI-CEC amplifier playing the sound, or "tv" for the TV's speakers
+        sound = (
+            {"sound_output": device.get("sound_output") or "tv"}
+            if device.get("ha_state") == MediaPlayerState.ON
+            else {}
+        )
         if not self._channel:
-            return {"source_port": port} if port else None
+            return {**({"source_port": port} if port else {}), **sound} or None
         nxt = (self.coordinator.data or {}).get("next_event") or {}
         return {
+            **sound,
             "source_port": port,
             "channel_number": self._channel.get("number"),
             "programme_description": self._event.get("info") or None,
@@ -733,12 +799,43 @@ class LoeweTVMediaPlayer(CoordinatorEntity[LoeweTVCoordinator], MediaPlayerEntit
         """Wake the TV (Wake-on-LAN + discrete power-on key); the next poll confirms it."""
         await self.coordinator.async_power_on()
 
+    # With an amplifier (HDMI-CEC) playing the sound, SetVolume and SetMute only
+    # change the TV's own value, but the TV passes its volume and mute keys on to
+    # the amplifier. The slider goes to the amplifier's media player instead.
     async def async_set_volume_level(self, volume: float) -> None:
+        if await self.coordinator.async_amplifier_set_volume(volume):
+            return
         raw_value = int(volume * 1_000_000)
         if await self.coordinator.async_set_volume(raw_value):
             self._set_optimistic(volume=raw_value)
 
+    async def _async_amplifier_key(self, key: str) -> None:
+        """Send a volume key for the amplifier, then read the level and mute it reports back."""
+        if await self.coordinator.async_inject_rc_key(LOEWE_RC_CODES[key]):
+            await self.coordinator.async_request_refresh()
+
+    async def async_volume_up(self) -> None:
+        """A key step on the amplifier; on the TV speakers HA's default (level + volume_step)."""
+        if self.coordinator.sound_output:
+            await self._async_amplifier_key("vol_up")
+        else:
+            await super().async_volume_up()
+
+    async def async_volume_down(self) -> None:
+        if self.coordinator.sound_output:
+            await self._async_amplifier_key("vol_down")
+        else:
+            await super().async_volume_down()
+
     async def async_mute_volume(self, mute: bool) -> None:
+        if self.coordinator.sound_output:
+            # The mute key toggles: only press it to change the state the TV reports
+            if self.is_volume_muted != mute and await self.coordinator.async_inject_rc_key(
+                LOEWE_RC_CODES["mute"]
+            ):
+                self._set_optimistic(mute=mute)
+                await self.coordinator.async_request_refresh()
+            return
         if await self.coordinator.async_set_mute(mute):
             self._set_optimistic(mute=mute)
 

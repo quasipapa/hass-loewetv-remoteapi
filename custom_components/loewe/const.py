@@ -1,4 +1,4 @@
-# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): image cache option.
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): image cache option, amplifier media player option.
 # Licensed under the Apache License 2.0; see LICENSE.
 """Constants for Loewe TV integration."""
 
@@ -17,6 +17,8 @@ CONF_CLIENT_MAC = "client_mac"
 # Options
 CONF_TMDB_API_KEY = "tmdb_api_key"
 CONF_CACHE_DISABLED = "cache_disabled"
+# Media player of the HDMI-CEC amplifier: volume goes there while the TV plays through it
+CONF_AMPLIFIER_ENTITY = "amplifier_entity"
 
 DEFAULT_RESOURCE_PATH = "/loewe_tablet_0001"
 DEFAULT_POLL_INTERVAL = 10

@@ -1,3 +1,5 @@
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): sound output (HDMI-CEC amplifier) from GetSettings.
+# Licensed under the Apache License 2.0; see LICENSE.
 """Response parsers for Loewe TV SOAP API."""
 
 from __future__ import annotations
@@ -170,6 +172,34 @@ def parse_mute(xml: Optional[str]) -> Any:
         if tag.lower() == "value":
             return child.text == "1"
     return None
+
+
+def parse_sound_output(xml: Optional[str]) -> Optional[str]:
+    """The HDMI-CEC audio system the TV plays through (GetSettings), or None for its speakers.
+
+    SoundViaCec is an index into SoundViaCecVec. Its entries are the TV's own
+    text references ("#3002", the TV speakers) and the names of CEC audio
+    systems ("AVR-X4000"). Anything unreadable counts as the TV speakers.
+    """
+    resp = _extract_response_body(xml)
+    if resp is None:
+        return None
+    selected = _find(resp, "SoundViaCec")
+    entries_el = _find(resp, "SoundViaCecVec")
+    entries = [(e.text or "").strip() for e in entries_el] if entries_el is not None else []
+    _LOGGER.debug(
+        "Sound output: SoundViaCec=%s SoundViaCecVec=%s",
+        selected.text if selected is not None else None,
+        entries,
+    )
+    try:
+        index = int((selected.text or "").strip()) if selected is not None else -1
+    except ValueError:
+        return None
+    if not 0 <= index < len(entries):
+        return None
+    name = entries[index]
+    return name if name and not name.startswith("#") else None
 
 
 def parse_channel_lists(xml: Optional[str]) -> list[dict[str, str]]:
