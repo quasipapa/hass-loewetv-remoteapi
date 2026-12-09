@@ -20,7 +20,10 @@ The integration is Barry's (gadgetbazza) work: the SOAP protocol, the pairing, t
 The changes in this fork were written with the help of [Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant, and reviewed and tested on a real Loewe TV.
 
 ### Licence
-Like the original, this fork is licensed under the [Apache License 2.0](LICENSE). Files changed in this fork say so at the top; files added by it carry their own copyright line.
+Like the original, this fork is licensed under the [Apache License 2.0](LICENSE). Files changed in this fork say so at the top; files added by it carry their own copyright line. External sources the integration uses are credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Development
+How this fork is developed (specs with [OpenSpec](https://github.com/Fission-AI/OpenSpec), tests, pull requests, releases): [AGENTS.md](AGENTS.md). Security issues: [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -206,7 +209,7 @@ response_variable: guide
 ### Programme artwork
 The TV's guide has programme titles but no pictures, so the integration looks each programme title up and shows its artwork on the media player:
 
-- **[TVmaze](https://www.tvmaze.com/)**, always on and with no account needed: TV series. TVmaze's data is licensed [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/).
+- **[TVmaze](https://www.tvmaze.com/)**, always on and with no account needed: TV series.
 - **[The Movie Database (TMDB)](https://www.themoviedb.org/)**, with a free API key: films too. When a key is set, TMDB is asked first and TVmaze after it.
 
 To add TMDB:
@@ -338,7 +341,7 @@ logger:
 - The TV may need to `RequestAccess` again after certain power cycles, the integration automatically retries this in the background.  
 - Programme information comes from the TV's own EPG. Right after a channel change the TV can take a moment to provide it: changes made from Home Assistant show the programme within a couple of seconds, changes made with the TV's remote on the next poll (up to 10 seconds).
 - Channel logos come from the [tv-logo/tv-logos](https://github.com/tv-logo/tv-logos) collection (the folder of the country set in Home Assistant, then its international one), matched by channel name: the TVs tested report logo URLs but do not serve them. Regional variants (e.g. "MDR Sachsen") show the main channel's logo; channels the collection lacks show none.
-- Programme artwork uses the TVmaze and TMDB APIs but is not endorsed or certified by TVmaze or TMDB.
+- Attribution and terms of TVmaze, TMDB and tv-logos: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 

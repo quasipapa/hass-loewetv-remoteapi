@@ -1,0 +1,51 @@
+# AGENTS.md — Loewe TV Remote API (Fork)
+
+Home Assistant custom integration (`custom_components/loewe`) for Loewe TVs over the TV's SOAP Remote API, installed through HACS. This repository is a fork of [gadgetbazza/hass-loewetv-remoteapi](https://github.com/gadgetbazza/hass-loewetv-remoteapi); the README's "About this fork" says what the fork adds.
+
+English everywhere: code, comments, commits, pull requests, specs and documentation. German appears only as real data from the TV (programme titles, channel names) in tests and examples.
+
+## Specs and changes: OpenSpec
+
+Behaviour is specified in `openspec/specs/<capability>/spec.md`; project context and artifact rules are in `openspec/config.yaml`. Every change to behaviour goes through an OpenSpec change (`/openspec-propose`, `/openspec-apply-change`, `/openspec-archive-change`; `/openspec-explore` to think a change through first).
+
+- Specs grow with changes. Behaviour from the original integration gets a spec when a change touches it, not before.
+- Archive the change in the same pull request as its implementation, so the specs on `main` match the code on `main`.
+- The archived `design.md` is the decision record; there are no separate ADRs.
+- Ideas and bugs are GitHub issues.
+
+Run OpenSpec with telemetry off: `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.3.0 validate --all --strict` (the version CI uses).
+
+## Single source
+
+Each rule lives in one place and everything else links to it:
+
+| Topic | Owner |
+| --- | --- |
+| Behaviour | `openspec/specs/` |
+| Project context for changes | `openspec/config.yaml` |
+| User documentation (installation, options, features) | `README.md` |
+| Attribution of external sources | `THIRD_PARTY_NOTICES.md` |
+| What CI and releases run | `.github/workflows/` |
+| Repository rules for agents | this file |
+
+## Working rules
+
+- Tests first: a failing test, then the fix. Tests stay offline (`aioclient_mock`); a test module names the spec it verifies in its docstring.
+- Run the full suite before calling work done: `pip install -r requirements_test.txt`, then `python -m pytest -q`.
+- CI has no TV. Behaviour that needs one is checked on a real Loewe TV by the maintainer and listed under "Manual checks" in the pull request.
+- Licence notices: a file changed in this fork carries a `# Modified in <year> by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): <what>.` line at the top (extend it when changing the file again); a new file starts with `# Copyright <year> quasipapa` and `# SPDX-License-Identifier: Apache-2.0`.
+- Keep the repository public-safe: no IP addresses, host names, tokens or other details of anyone's home or Home Assistant set-up.
+
+## Git and releases
+
+- One branch per OpenSpec change (`<kind>/<change-name>`, e.g. `feat/add-sleep-timer`), one pull request into `main`. The maintainer merges once the checks are green; history on `main` is only added to.
+- Pull requests answer the questions in `.github/pull_request_template.md`.
+- Upstream: contributions back to gadgetbazza are the maintainer's decision; open no upstream pull request unasked.
+- Release: raise `version` in `custom_components/loewe/manifest.json`, merge, then push the tag `v<version>`. The release workflow runs the tests and validation and publishes the GitHub release that HACS installs.
+
+## Definition of done
+
+1. `python -m pytest -q` passes.
+2. `openspec validate --all --strict` passes, and the change is archived.
+3. README updated when users see a difference.
+4. Pull request template answered, including manual checks on a real TV where needed.

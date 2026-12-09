@@ -1,6 +1,10 @@
 # Copyright 2026 quasipapa
 # SPDX-License-Identifier: Apache-2.0
-"""Channel logos in the media browser and programme images in the guide."""
+"""Channel logos in the media browser and programme images in the guide.
+
+Verifies openspec/specs/channel-logos (tiles, inputs) and
+openspec/specs/programme-artwork (where programme pictures appear).
+"""
 
 from __future__ import annotations
 

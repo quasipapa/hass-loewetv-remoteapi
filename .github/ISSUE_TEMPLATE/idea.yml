@@ -1,0 +1,22 @@
+name: Idea or feature request
+description: Something the integration could do. Ideas become OpenSpec changes when they are picked up.
+labels: [idea]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What should be possible
+      description: Describe the outcome in Home Assistant, not the implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The situation in which you need it.
+    validations:
+      required: true
+  - type: input
+    id: tv
+    attributes:
+      label: TV model (if it matters)
