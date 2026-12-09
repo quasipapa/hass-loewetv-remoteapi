@@ -1,0 +1,4 @@
+# Test dependencies. pytest-homeassistant-custom-component pins the matching
+# Home Assistant release (0.13.375 = Home Assistant 2026.10.4); Dependabot
+# raises it.
+pytest-homeassistant-custom-component==0.13.375

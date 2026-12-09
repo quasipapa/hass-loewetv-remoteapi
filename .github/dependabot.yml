@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Test dependencies: pytest-homeassistant-custom-component follows every
+  # Home Assistant release, so the tests keep running against a current one.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      test-dependencies:
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

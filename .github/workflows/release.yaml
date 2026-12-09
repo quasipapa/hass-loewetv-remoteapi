@@ -10,7 +10,15 @@ permissions:
   contents: write
 
 jobs:
+  # No release unless the tests and the HACS/hassfest validation pass
+  tests:
+    uses: ./.github/workflows/tests.yaml
+
+  validate:
+    uses: ./.github/workflows/validate.yaml
+
   release:
+    needs: [tests, validate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -53,11 +61,13 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Loewe TV Remote API ${{ env.VERSION }}"
+          name: "Loewe TV Remote API (Fork) ${{ env.VERSION }}"
           body: |
             🆕 **Version:** ${{ env.VERSION }}
 
             This release was automatically generated for HACS.
+
+            Fork of [gadgetbazza/hass-loewetv-remoteapi](https://github.com/gadgetbazza/hass-loewetv-remoteapi); see the README's "About this fork".
 
             **Changelog:**
             ${{ steps.changelog.outputs.changelog }}
