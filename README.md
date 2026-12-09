@@ -2,6 +2,26 @@
 
 Custom integration for **Loewe Bild / SL420-era TVs** using the Loewe Remote API (SOAP over HTTP).
 
+> **This is a fork** of [gadgetbazza/hass-loewetv-remoteapi](https://github.com/gadgetbazza/hass-loewetv-remoteapi). It is not an official Loewe product, and it is not affiliated with or endorsed by Loewe Technology GmbH.
+
+## About this fork
+
+### Thanks to Barry
+The integration is Barry's (gadgetbazza) work: the SOAP protocol, the pairing, the media player, the remote, the sensors, the guide and the recording timers all come from his project. Thank you, Barry, for working all of that out and for publishing it under an open licence. This fork only adds to it.
+
+### What this fork changes
+- **TVs with more than one channel list** (e.g. DVB-T and satellite): the current programme is shown for every list, and the media browser shows Favourites, All channels and the Guide per list.
+- **Programme artwork without an account**: TVmaze, with TMDB optional.
+- **Pictures in the media browser**: channel logos in the channel lists and favourites, programme pictures in the Guide, logos fitted to the browser's tiles.
+- **Umlauts** in programme titles and channel names are matched (e.g. "Ungelöst" ↔ "ungeloest").
+- **Image cache**: channel logos and programme pictures are kept on disk and fetched online only when missing; the options menu can clear them or turn the cache off.
+
+### How this fork was made
+The changes in this fork were written with the help of [Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant, and reviewed and tested on a real Loewe TV.
+
+### Licence
+Like the original, this fork is licensed under the [Apache License 2.0](LICENSE). Files changed in this fork say so at the top; files added by it carry their own copyright line.
+
 ---
 
 ## Features
@@ -11,12 +31,12 @@ Custom integration for **Loewe Bild / SL420-era TVs** using the Loewe Remote API
 - Volume control (fine step, absolute volume, mute toggle)
 - Source selection (HDMI, AV, tuner etc)
 - Now playing: channel name, programme title, duration/progress and next programme (from the TV's EPG)
-- Optional programme artwork from [TMDB](https://www.themoviedb.org/) (see [Programme artwork](#programme-artwork))
+- Programme artwork from [TVmaze](https://www.tvmaze.com/), and optionally [TMDB](https://www.themoviedb.org/) (see [Programme artwork](#programme-artwork))
 - State is `playing` while tuned to a TV channel or playing a recording, `on` for other inputs and `off` in standby
 - **Playing a recording:** play, pause, stop, and fast-forward / rewind (HA's next / previous track; each press steps the speed up, play returns to normal speed). Content type `episode`. A recording started from HA's media browser also shows its title, channel and artwork; one started on the TV itself shows as "Recording", because the TV doesn't say which recording is playing. The TV doesn't report pause either, so `paused` is what HA last sent. Stop ends the recording and opens the TV's main menu over the input it was last on, as the remote's stop key does; the media player then reports that input
-- Media browser with **Favourites**, **All channels** and **Inputs**; select a channel to switch to it
+- Media browser with **Favourites**, **All channels** and **Inputs**, with channel logos; select a channel to switch to it. A TV with several tuners (e.g. DVB-T and satellite) gets one folder per channel list
 - **Recordings** in the media browser: the DR+ recorder's recordings (title, channel, date, length, thumbnail); select one to play it on the TV. Thumbnails are the [programme artwork](#programme-artwork) from TMDB when set up and matched; otherwise the TV's own thumbnail, a frame from the start that the TV only makes once the recording has been played
-- **Guide** in the media browser: about a week of programmes per channel from the TV's own guide, with **Record** (and **Watch** for what's on now) on each programme (see [Programme guide](#programme-guide))
+- **Guide** in the media browser, with channel logos and programme artwork: about a week of programmes per channel from the TV's own guide, with **Record** (and **Watch** for what's on now) on each programme (see [Programme guide](#programme-guide))
 
 ### Remote
 - Exposes a full `remote` entity
@@ -159,10 +179,12 @@ response_variable: guide
 1. Open **HACS → Integrations → Custom Repositories**.
 2. Add:  
    ```
-   https://github.com/gadgetbazza/hass-loewetv-remoteapi
+   https://github.com/quasipapa/hass-loewetv-remoteapi
    ```
    with type **Integration**.
-3. Go back to **HACS → Integration**, search for **Loewe TV Remote API**, click the three dots and choose download.
+3. Go back to **HACS → Integration**, search for **Loewe TV Remote API (Fork)**, click the three dots and choose download.
+
+   Already using the original integration? Remove it in HACS first (your Loewe TV set-up in Home Assistant is kept), then add this fork and download it. Both install the same `loewe` integration, so only one of them can be in HACS.
 4. Restart Home Assistant.
 5. Add the integration via **Settings → Devices & Services → Add Integration → Loewe TV Remote API**.
 6. Enter the IP address of your TV and press **Submit**.  (Your TV set will need to be powered on during this step)
@@ -182,13 +204,31 @@ response_variable: guide
 - MAC address is captured for WOL.
 
 ### Programme artwork
-The TV's guide has programme titles but no pictures. With a free TMDB API key the integration looks each programme title up on The Movie Database and shows its artwork on the media player.
+The TV's guide has programme titles but no pictures, so the integration looks each programme title up and shows its artwork on the media player:
+
+- **[TVmaze](https://www.tvmaze.com/)**, always on and with no account needed: TV series. TVmaze's data is licensed [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/).
+- **[The Movie Database (TMDB)](https://www.themoviedb.org/)**, with a free API key: films too. When a key is set, TMDB is asked first and TVmaze after it.
+
+To add TMDB:
 
 1. Create an account at [themoviedb.org](https://www.themoviedb.org/), then go to **Settings → API** and request a developer key.
 2. Copy the **API Key** (not the longer API Read Access Token).
-3. In Home Assistant go to **Settings → Devices & services → Loewe TV → Configure** and paste it in. Clear the field to turn artwork off.
+3. In Home Assistant go to **Settings → Devices & services → Loewe TV → Configure → Settings** and paste it in. Clear the field to use TVmaze only.
 
-Only exact title matches are used, so films, dramas and well-known series get artwork, while news, sport and local programmes usually show none. The key is stored in Home Assistant's config entry and is redacted from diagnostics.
+Only exact title matches are used, so films, dramas and well-known series get artwork, while news, sport and local programmes usually show none. Episodes listed as "Series - Episode" are looked up by the series title when the whole title has no match. The key is stored in Home Assistant's config entry and is redacted from diagnostics.
+
+
+### Image cache
+Channel logos and programme pictures are kept in Home Assistant's cache folder, `/config/.cache/loewe` (not part of backups), so each is fetched only once and comes from disk after a restart:
+
+- **Logos**: the tv-logos folder listings (read again after 30 days, for new logos), the logos and the logos fitted to the media browser's tiles.
+- **Programme pictures**: which picture a title has and the picture itself. A title with no picture anywhere is looked up again after 7 days.
+- Anything not used for 90 days is deleted at the next start.
+
+**Settings → Devices & services → Loewe TV → Configure** opens a menu:
+
+- **Settings**: the TMDB API key, and **Turn the image cache off** to fetch logos and pictures online every time (the files already there are kept for when it is turned on again).
+- **Delete channel logos** / **Delete programme pictures**: empty that part of the cache; it is filled again as logos and pictures are next shown.
 
 ---
 
@@ -297,23 +337,28 @@ logger:
 ## Notes
 - The TV may need to `RequestAccess` again after certain power cycles, the integration automatically retries this in the background.  
 - Programme information comes from the TV's own EPG. Right after a channel change the TV can take a moment to provide it: changes made from Home Assistant show the programme within a couple of seconds, changes made with the TV's remote on the next poll (up to 10 seconds).
-- Channel logos are not shown: the TVs tested report logo URLs but do not serve them.
-- Programme artwork uses the TMDB API but is not endorsed or certified by TMDB.
+- Channel logos come from the [tv-logo/tv-logos](https://github.com/tv-logo/tv-logos) collection (the folder of the country set in Home Assistant, then its international one), matched by channel name: the TVs tested report logo URLs but do not serve them. Regional variants (e.g. "MDR Sachsen") show the main channel's logo; channels the collection lacks show none.
+- Programme artwork uses the TVmaze and TMDB APIs but is not endorsed or certified by TVmaze or TMDB.
 
 ---
 
 ## Support
-- Please report issues or feedback via [GitHub Issues](https://github.com/gadgetbazza/hass-loewetv-remoteapi/issues).
+- Problems with this fork: please report them in [this fork's issues](https://github.com/quasipapa/hass-loewetv-remoteapi/issues).
+- Problems that also occur with the original integration: please report them to [gadgetbazza/hass-loewetv-remoteapi](https://github.com/gadgetbazza/hass-loewetv-remoteapi/issues).
 - Contributions welcome!
 
 ---
 
-## About
-This is my first HA integration. I’ve worked in software for 30+ years but I’m new to Python and Home Assistant’s integration framework.  
+## About the original integration
+The original integration is by Barry (gadgetbazza). In his words:
+
+> This is my first HA integration. I’ve worked in software for 30+ years but I’m new to Python and Home Assistant’s integration framework.  
 Special thanks to packet traces, trial & error, and ChatGPT for getting this into shape.  
 
 Cheers,  
 Barry  
+
+If the integration is useful to you, support Barry:
 
 <a href="https://www.buymeacoffee.com/gadgetbazza" target="_blank">
   <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;">
