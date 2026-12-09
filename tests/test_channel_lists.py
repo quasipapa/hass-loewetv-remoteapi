@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """TVs with several channel lists of one kind (e.g. DVB-T and satellite favourites).
 
+Verifies openspec/specs/channel-lists.
+
 The lists below follow a Loewe Connect 32 (SL320, SW 5.4.6.0): an empty first
 full list, a DVB-T full list, and favourites for DVB-T and for satellite.
 """

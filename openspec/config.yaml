@@ -1,0 +1,43 @@
+schema: spec-driven
+
+# Constraints an agent cannot infer from the code. Repository rules (branches,
+# definition of done, documentation) are in AGENTS.md; this file does not repeat them.
+context: |
+  Home Assistant custom integration (domain "loewe") for Loewe TVs, controlled
+  over the TV's SOAP Remote API on the local network (port 905). Distributed
+  through HACS. Fork of gadgetbazza/hass-loewetv-remoteapi: behaviour that the
+  original integration already had is specified only when a change touches it.
+  Write all artifacts in English.
+  Python, Home Assistant APIs only; the integration declares no extra
+  requirements (Pillow ships with Home Assistant). Minimum Home Assistant
+  version: hacs.json.
+  Users are home owners with one TV; the TV may have several tuners (DVB-T,
+  satellite), each with its own favourites and full channel list.
+  Tests must not reach the network: pytest-homeassistant-custom-component with
+  aioclient_mock. CI has no TV: behaviour that needs one is checked by hand on
+  a real Loewe TV and listed in the pull request.
+  External picture sources are used without accounts by default (TVmaze,
+  tv-logo/tv-logos); TMDB only with the user's own key. Their attribution is
+  in THIRD_PARTY_NOTICES.md.
+
+rules:
+  proposal:
+    - State what is out of scope.
+    - Name user-visible effects in Home Assistant terms (entity attribute, media browser folder, options menu entry).
+  specs:
+    - One capability folder per feature area as a Home Assistant user sees it, not per Python module.
+    - Scenarios describe what Home Assistant or the TV observably does, not internal function calls.
+    - Mark scenarios that only a real TV can verify with "(manual)" at the end of the scenario title.
+  design:
+    - Record rejected alternatives and why; the archived design is the decision record (there are no separate ADRs).
+  tasks:
+    - Include a task for README user documentation when behaviour visible to users changes.
+    - Include a task listing the manual checks on a real TV, if any.
+
+operations:
+  apply:
+    guidance:
+      - Write the failing test first; run the full suite (python -m pytest -q) before marking a task done.
+  archive:
+    guidance:
+      - Archive in the same pull request as the implementation, so main's specs always match main's code.

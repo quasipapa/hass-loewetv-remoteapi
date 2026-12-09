@@ -1,6 +1,9 @@
 # Copyright 2026 quasipapa
 # SPDX-License-Identifier: Apache-2.0
-"""Channel logos from tv-logo/tv-logos, matched by channel name."""
+"""Channel logos from tv-logo/tv-logos, matched by channel name.
+
+Verifies openspec/specs/channel-logos.
+"""
 
 from __future__ import annotations
 

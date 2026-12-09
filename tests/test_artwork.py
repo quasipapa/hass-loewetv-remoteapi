@@ -1,6 +1,9 @@
 # Copyright 2026 quasipapa
 # SPDX-License-Identifier: Apache-2.0
-"""Programme artwork: TVmaze without a key, TMDB in addition when a key is set."""
+"""Programme artwork: TVmaze without a key, TMDB in addition when a key is set.
+
+Verifies openspec/specs/programme-artwork.
+"""
 
 from __future__ import annotations
 

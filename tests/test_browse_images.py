@@ -1,6 +1,10 @@
 # Copyright 2026 quasipapa
 # SPDX-License-Identifier: Apache-2.0
-"""Channel logos in the media browser and programme images in the guide."""
+"""Channel logos in the media browser and programme images in the guide.
+
+Verifies openspec/specs/channel-logos (tiles, inputs) and
+openspec/specs/programme-artwork (where programme pictures appear).
+"""
 
 from __future__ import annotations
 
@@ -125,8 +129,10 @@ async def test_channel_without_logo_has_no_thumbnail(player):
 async def test_guide_programmes_load_artwork_through_the_proxy(player, aioclient_mock):
     key = player.coordinator.channel_key(SAT_ERSTE)
 
+    programmes = _programmes(key)  # once: the TV's guide does not change between calls
+
     async def guide(channel, **kwargs):
-        return _programmes(key)
+        return programmes
 
     player.coordinator.async_get_guide = guide
     aioclient_mock.get(TVMAZE, params={"q": "Wilsberg - Unser tägliches Brot"}, json=[])
@@ -194,8 +200,10 @@ async def test_pictures_are_served_from_the_cache_once_fetched(player, aioclient
     """After the first time, logos and artwork come from disk: no network needed."""
     key = player.coordinator.channel_key(SAT_ERSTE)
 
+    programmes = _programmes(key)  # once: the TV's guide does not change between calls
+
     async def guide(channel, **kwargs):
-        return _programmes(key)
+        return programmes
 
     player.coordinator.async_get_guide = guide
     aioclient_mock.get(TVMAZE, params={"q": "Tatort"}, json=[

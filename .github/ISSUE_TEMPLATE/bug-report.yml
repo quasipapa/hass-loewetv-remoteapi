@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in the integration does not work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: integration-version
+    attributes:
+      label: Integration version
+      placeholder: e.g. 1.6.0
+    validations:
+      required: true
+  - type: input
+    id: ha-version
+    attributes:
+      label: Home Assistant version
+    validations:
+      required: true
+  - type: input
+    id: tv
+    attributes:
+      label: TV model and software version
+      placeholder: e.g. Loewe Connect 32 (SL320), SW 5.4.6.0
+    validations:
+      required: true
+  - type: dropdown
+    id: upstream
+    attributes:
+      label: Does it also happen with the original integration (gadgetbazza)?
+      options:
+        - Not tried
+        - "Yes"
+        - "No"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug log or diagnostics
+      description: The integration's diagnostics download, or a debug log (see "Logging" in the README). Remove addresses and tokens first.
+      render: text

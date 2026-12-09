@@ -1,6 +1,9 @@
 # Copyright 2026 quasipapa
 # SPDX-License-Identifier: Apache-2.0
-"""The image cache on disk (/config/.cache/loewe) and its use for artwork and logos."""
+"""The image cache on disk (/config/.cache/loewe) and its use for artwork and logos.
+
+Verifies openspec/specs/image-cache.
+"""
 
 from __future__ import annotations
 
