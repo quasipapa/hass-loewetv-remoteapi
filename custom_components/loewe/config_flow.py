@@ -1,4 +1,4 @@
-# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): options menu with settings, image cache switch and cache clearing.
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): options menu with settings, image cache switch and cache clearing, amplifier media player.
 # Licensed under the Apache License 2.0; see LICENSE.
 """Config flow for Loewe TV integration."""
 
@@ -13,9 +13,12 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -31,6 +34,7 @@ from .const import (
     CONF_CLIENT_MAC,
     CONF_TMDB_API_KEY,
     CONF_CACHE_DISABLED,
+    CONF_AMPLIFIER_ENTITY,
     DEFAULT_RESOURCE_PATH,
 )
 from .coordinator import LoeweTVCoordinator
@@ -158,7 +162,7 @@ class LoeweTVConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class LoeweTVOptionsFlow(config_entries.OptionsFlow):
-    """Options: a menu of the settings (TMDB key, image cache on/off) and clearing the image caches."""
+    """Options: a menu of the settings (TMDB key, image cache on/off, amplifier media player) and clearing the image caches."""
 
     def _entry(self) -> config_entries.ConfigEntry:
         # The handler is the entry ID (works on HA versions before OptionsFlow.config_entry)
@@ -166,6 +170,13 @@ class LoeweTVOptionsFlow(config_entries.OptionsFlow):
 
     def _coordinator(self) -> LoeweTVCoordinator | None:
         return getattr(self._entry(), "runtime_data", None)
+
+    def _own_media_player(self) -> list[str]:
+        """The Loewe TV's own media player entity, if registered."""
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "media_player", DOMAIN, f"{self.handler}_media"
+        )
+        return [entity_id] if entity_id else []
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         return self.async_show_menu(
@@ -189,7 +200,7 @@ class LoeweTVOptionsFlow(config_entries.OptionsFlow):
         return self.async_abort(reason="artwork_cleared")
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        """The TMDB API key for programme artwork, and whether to keep pictures in the cache."""
+        """The TMDB API key, whether to keep pictures in the cache, and the amplifier media player."""
         entry = self._entry()
         errors: dict[str, str] = {}
 
@@ -203,13 +214,16 @@ class LoeweTVOptionsFlow(config_entries.OptionsFlow):
                 except (aiohttp.ClientError, asyncio.TimeoutError):
                     errors["base"] = "tmdb_cannot_connect"
             if not errors:
-                return self.async_create_entry(
-                    data={
-                        **entry.options,
-                        CONF_TMDB_API_KEY: api_key,
-                        CONF_CACHE_DISABLED: bool(user_input.get(CONF_CACHE_DISABLED, False)),
-                    }
-                )
+                options = {
+                    **entry.options,
+                    CONF_TMDB_API_KEY: api_key,
+                    CONF_CACHE_DISABLED: bool(user_input.get(CONF_CACHE_DISABLED, False)),
+                }
+                # A cleared field is left out of the input: no amplifier then
+                options.pop(CONF_AMPLIFIER_ENTITY, None)
+                if amplifier := user_input.get(CONF_AMPLIFIER_ENTITY):
+                    options[CONF_AMPLIFIER_ENTITY] = amplifier
+                return self.async_create_entry(data=options)
 
         schema = vol.Schema(
             {
@@ -220,6 +234,13 @@ class LoeweTVOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_CACHE_DISABLED, default=entry.options.get(CONF_CACHE_DISABLED, False)
                 ): BooleanSelector(),
+                vol.Optional(
+                    CONF_AMPLIFIER_ENTITY,
+                    description={"suggested_value": entry.options.get(CONF_AMPLIFIER_ENTITY)},
+                ): EntitySelector(
+                    # The TV's own media player can't be its amplifier
+                    EntitySelectorConfig(domain="media_player", exclude_entities=self._own_media_player())
+                ),
             }
         )
         return self.async_show_form(step_id="settings", data_schema=schema, errors=errors)

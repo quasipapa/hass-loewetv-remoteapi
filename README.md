@@ -15,6 +15,7 @@ The integration is Barry's (gadgetbazza) work: the SOAP protocol, the pairing, t
 - **Pictures in the media browser**: channel logos in the channel lists and favourites, programme pictures in the Guide, logos fitted to the browser's tiles.
 - **Umlauts** in programme titles and channel names are matched (e.g. "Ungelöst" ↔ "ungeloest").
 - **Image cache**: channel logos and programme pictures are kept on disk and fetched online only when missing; the options menu can clear them or turn the cache off.
+- **Volume through an external amplifier** (HDMI ARC/CEC): volume up/down and mute reach the amplifier through the TV, and the volume slider through the amplifier's own media player.
 
 ### How this fork was made
 The changes in this fork were written with the help of [Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant, and reviewed and tested on a real Loewe TV.
@@ -31,7 +32,8 @@ How this fork is developed (specs with [OpenSpec](https://github.com/Fission-AI/
 
 ### Media Player
 - Power on/off (WOL + RC key)
-- Volume control (fine step, absolute volume, mute toggle)
+- Volume control (fine step, absolute volume, mute toggle), on the TV or on an external amplifier (see [External amplifier](#external-amplifier))
+- `sound_output` attribute: the HDMI-CEC amplifier the TV plays through (e.g. `AVR-X4000`), or `tv` for its own speakers; absent while the TV is off
 - Source selection (HDMI, AV, tuner etc)
 - Now playing: channel name, programme title, duration/progress and next programme (from the TV's EPG)
 - Programme artwork from [TVmaze](https://www.tvmaze.com/), and optionally [TMDB](https://www.themoviedb.org/) (see [Programme artwork](#programme-artwork))
@@ -59,6 +61,8 @@ Key names for `remote.send_command` (case-insensitive), or any numeric l2700 key
 | Inputs | `hdmi1`–`hdmi4`, `av1`–`av3`, `avs`, `vga`, `comp`, `video`, `spdif_in` |
 | Recorder / player | `play`, `pause`, `stop`, `rewind` (`rew`), `fast_forward` (`ff`), `record` (`rec`). Sent in the TV's separate `l2700-hdr` key alphabet. They also work on live TV, where pause starts the TV's timeshift; the media player itself only offers transport controls for recordings, because during timeshift the TV still reports the live channel |
 
+While the TV plays through an amplifier over HDMI (ARC/CEC), the TV passes `vol_up`, `vol_down` and `mute` on to it (see [External amplifier](#external-amplifier)).
+
 Aliases: `volume_up`/`volume_down`, `channel_up`/`channel_down`, `guide` (epg), `select`/`enter` (ok), `home` (media), `exit` (end), `text`/`teletext` (ttx), `on_off` (power), `dr_archive` (recordings).
 
 ```yaml
@@ -71,7 +75,7 @@ data:
 
 ### Buttons
 - Optional button entities (disabled by default) for:
-  - Volume Up / Down, Mute, Channel Up / Down
+  - Volume Up / Down, Mute (passed on to an amplifier over HDMI-CEC, see [External amplifier](#external-amplifier)), Channel Up / Down
   - Menu, Back, Info, Home, arrow keys, OK
   - Red / Green / Yellow / Blue keys
 
@@ -230,8 +234,24 @@ Channel logos and programme pictures are kept in Home Assistant's cache folder, 
 
 **Settings → Devices & services → Loewe TV → Configure** opens a menu:
 
-- **Settings**: the TMDB API key, and **Turn the image cache off** to fetch logos and pictures online every time (the files already there are kept for when it is turned on again).
+- **Settings**: the TMDB API key, **Turn the image cache off** to fetch logos and pictures online every time (the files already there are kept for when it is turned on again), and the **Amplifier media player** (see [External amplifier](#external-amplifier)).
 - **Delete channel logos** / **Delete programme pictures**: empty that part of the cache; it is filled again as logos and pictures are next shown.
+
+### External amplifier
+When the TV plays its sound through an amplifier or soundbar over HDMI (ARC/CEC), the TV passes its volume and mute keys on to the amplifier, but it can't set the amplifier's volume to a given level: that only changes a value inside the TV.
+
+The integration reads at every poll whether the TV plays through its own speakers or through an amplifier (the media player's `sound_output` attribute). While it plays through the amplifier:
+
+- Volume up/down and mute on the Loewe media player are sent as the TV's keys, which reach the amplifier. The mute state shown is the one the TV reports. It follows the amplifier, which an amplifier's own integration may not do: the Denon AVR-X4000, for one, ignores mute over the network while it plays TV sound over HDMI.
+- The volume slider needs the amplifier's own media player in Home Assistant:
+  1. Add the amplifier with its own integration (e.g. Denon AVR), so it has a media player.
+  2. Go to **Settings → Devices & services → Loewe TV → Configure → Settings** and pick it as **Amplifier media player**.
+
+  The slider then sets the amplifier's volume, and the Loewe media player shows the amplifier's volume level.
+- Without an amplifier media player chosen, or while it is unavailable or off, there is no slider; volume up/down and mute still work, and the volume level shown is the one the TV reports. The TV updates it when its keys are used, not when the amplifier's volume is changed some other way.
+- The Volume Up / Down and Mute buttons and `remote.send_command` send the TV keys, which reach the amplifier too.
+
+With the TV's own speakers, volume works on the TV as before.
 
 ---
 

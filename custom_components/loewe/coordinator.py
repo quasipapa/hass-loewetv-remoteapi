@@ -1,4 +1,4 @@
-# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): several channel lists per tuner, TVmaze artwork, channel logos, image cache.
+# Modified in 2026 by quasipapa (fork of gadgetbazza/hass-loewetv-remoteapi): several channel lists per tuner, TVmaze artwork, channel logos, image cache, volume through an HDMI-CEC amplifier.
 # Licensed under the Apache License 2.0; see LICENSE.
 """Coordinator for Loewe TV integration (stateless single-source session)."""
 
@@ -21,6 +21,7 @@ from .const import (
     CONF_FCID,
     CONF_TMDB_API_KEY,
     CONF_CACHE_DISABLED,
+    CONF_AMPLIFIER_ENTITY,
     LOEWE_RC_CODES,
     RC_ALPHABET,
 )
@@ -28,12 +29,18 @@ from .network import async_send_wol
 from .artwork import ProgrammeArtwork
 from .logos import ChannelLogos
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_ENTITY_ID, STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-from homeassistant.components.media_player import MediaPlayerState
+from homeassistant.components.media_player import (
+    ATTR_MEDIA_VOLUME_LEVEL,
+    DOMAIN as MEDIA_PLAYER_DOMAIN,
+    SERVICE_VOLUME_SET,
+    MediaPlayerState,
+)
 
 import logging
 import asyncio
@@ -154,6 +161,8 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Programme artwork: TVmaze always, TMDB as well when a key is set in the options
         self.artwork_source = ProgrammeArtwork(hass)
         self.logos = ChannelLogos(hass)
+        # The amplifier's own media player (options), for volume while the TV plays through it
+        self.amplifier_entity: Optional[str] = None
         self.apply_options(entry.options if entry else {})
 
         # Session IDs and MACs persisted in the config entry (none during the config flow)
@@ -196,7 +205,12 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return {
                 "status": {"ha_state": MediaPlayerState.OFF},
                 "playback": {},
-                "device": {"ha_state": MediaPlayerState.OFF, "volume": None, "mute": None},
+                "device": {
+                    "ha_state": MediaPlayerState.OFF,
+                    "volume": None,
+                    "mute": None,
+                    "sound_output": None,
+                },
                 "timers": self.timers,
             }
 
@@ -239,6 +253,10 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         device = await self.async_get_device_data()
         volume_resp = await self._safe_request("GetVolume")
         mute_resp = await self._safe_request("GetMute")
+        # The HDMI-CEC amplifier the TV plays through (None: its own speakers)
+        sound_output = (
+            parsers.parse_sound_output(await self._safe_request("GetSettings")) if is_on else None
+        )
 
         playback = parsers.parse_playback(playback_resp)
         volume = parsers.parse_volume(volume_resp)
@@ -287,6 +305,7 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "ha_state": status.get("ha_state", "unknown"),
                 "volume": volume,
                 "mute": mute,
+                "sound_output": sound_output,
             },
             "timers": self.timers,
         }
@@ -436,6 +455,40 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ok = resp and "<SetMuteResponse" in resp
         _LOGGER.debug("SetMute success=%s", ok)
         return bool(ok)
+
+    @property
+    def sound_output(self) -> Optional[str]:
+        """The HDMI-CEC amplifier the TV plays through (last poll), or None for its own speakers."""
+        return ((self.data or {}).get("device") or {}).get("sound_output")
+
+    @property
+    def volume_entity(self) -> Optional[str]:
+        """The media player that the volume slider goes to instead of the TV, if any.
+
+        That is the chosen amplifier media player, while the TV plays through an
+        amplifier and the entity is usable. The TV can't set the amplifier's level
+        (SetVolume only changes the TV's own value); its volume and mute keys do
+        reach the amplifier over HDMI-CEC.
+        """
+        if not (self.sound_output and self.amplifier_entity):
+            return None
+        state = self.hass.states.get(self.amplifier_entity)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN, STATE_OFF):
+            return None
+        return self.amplifier_entity
+
+    async def async_amplifier_set_volume(self, volume_level: float) -> bool:
+        """Set the amplifier media player's volume; False if the slider goes to the TV."""
+        if (entity_id := self.volume_entity) is None:
+            return False
+        _LOGGER.debug("Volume via the amplifier: %s set to %s", entity_id, volume_level)
+        await self.hass.services.async_call(
+            MEDIA_PLAYER_DOMAIN,
+            SERVICE_VOLUME_SET,
+            {ATTR_ENTITY_ID: entity_id, ATTR_MEDIA_VOLUME_LEVEL: volume_level},
+            blocking=True,
+        )
+        return True
 
     def clear_recording(self) -> None:
         """Forget the recording HA started (playback moved on to something else)."""
@@ -685,9 +738,14 @@ class LoeweTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return next((c for c in self.favourite_channels if c.get("number") == query), None)
 
     def apply_options(self, options: Mapping[str, Any]) -> bool:
-        """Use the options (TMDB key, cache on/off); True if the artwork source changed."""
+        """Use the options (TMDB key, cache on/off, amplifier); True if the artwork source changed."""
         enabled = not options.get(CONF_CACHE_DISABLED, False)
         self.artwork_source.cache.enabled = self.logos.cache.enabled = enabled
+        amplifier = options.get(CONF_AMPLIFIER_ENTITY) or None
+        if amplifier != self.amplifier_entity:
+            self.amplifier_entity = amplifier
+            if self.data is not None:
+                self.async_update_listeners()  # entities pick up the new volume route
         return self.set_tmdb_key(options.get(CONF_TMDB_API_KEY))
 
     def set_tmdb_key(self, api_key: Optional[str]) -> bool:
